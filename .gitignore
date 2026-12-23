@@ -18,6 +18,8 @@ build/
 
 # Session logs (generated at runtime)
 sessions/
+logs/
+game_notes.json
 
 # Claude Code project notes
 CLAUDE.md

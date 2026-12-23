@@ -178,15 +178,52 @@ GET_SCREEN_JS = """
   const hero = Array.from(document.querySelectorAll('div.hero-button-2')).map(txt).filter(Boolean);
   const activatable = Array.from(document.querySelectorAll('[data-activatable="true"]'))
     .map(txt).filter(Boolean).slice(0, 60);
-  const buttons = Array.from(document.querySelectorAll('fxs-text-button, fxs-button, .fxs-button'))
-    .map(txt).filter(Boolean).slice(0, 60);
+
+  // Structured button mapping: group buttons by their containing panel
+  // instead of a flat list that mixes end-turn with panel-specific buttons
+  const panelMap = {};
+  const allButtons = Array.from(document.querySelectorAll(
+    'fxs-text-button, fxs-button, .fxs-button, [data-activatable="true"]'));
+  for (const btn of allButtons) {
+    const label = txt(btn);
+    if (!label) continue;
+    // Walk up to find the closest panel container (direct child of .fullscreen)
+    let panel = null;
+    let node = btn;
+    while (node && node.parentElement) {
+      if (node.parentElement.classList && node.parentElement.classList.contains('fullscreen')) {
+        panel = node.tagName;
+        break;
+      }
+      node = node.parentElement;
+    }
+    if (!panel) panel = '_global';
+    if (!panelMap[panel]) panelMap[panel] = [];
+    if (!panelMap[panel].includes(label)) panelMap[panel].push(label);
+  }
+
+  // Identify the end-turn button specifically (usually a hero-button-2 or has turn-related data attr)
+  let endTurnButton = null;
+  for (const el of document.querySelectorAll('div.hero-button-2')) {
+    const label = txt(el);
+    if (label && (label.toLowerCase().includes('turn') || el.getAttribute('data-end-turn') ||
+        el.closest('[data-end-turn-container]'))) {
+      endTurnButton = label;
+      break;
+    }
+  }
+  // Fallback: if there's exactly one hero button, treat it as end-turn
+  if (!endTurnButton && hero.length === 1) endTurnButton = hero[0];
+
   const dialog = (document.querySelector('screen-dialog-box')?.textContent || '').trim() || null;
   return JSON.stringify({
     inGame: UI.isInGame(),
     screenStack: stack,
     heroButtons: hero,
+    endTurnButton: endTurnButton,
     activatable: [...new Set(activatable)],
-    otherButtons: [...new Set(buttons)],
+    panelButtons: panelMap,
+    otherButtons: [...new Set(Object.values(panelMap).flat())],
     dialog
   }, null, 1);
 })()
@@ -284,7 +321,7 @@ _STATE_SECTIONS = {
     "units": """Players.getAliveMajorIds().flatMap(id => {
       const p = Players.get(id);
       return (p.Units ? p.Units.getUnits() : []).map(u => ({
-        owner: id, type: u.type, name: u.name,
+        id: u.id.id, owner: id, type: u.type, name: u.name,
         x: u.location.x, y: u.location.y
       }));
     })""",
@@ -353,7 +390,7 @@ LIST_CIVS_UNITS_JS = """
     const units = (p.Units ? p.Units.getUnits() : []).map(u => {
       const info = GameInfo.Units.lookup(u.type);
       return {
-        name: L(u.name), type: info ? info.UnitType : String(u.type),
+        id: u.id.id, name: L(u.name), type: info ? info.UnitType : String(u.type),
         x: u.location.x, y: u.location.y,
         damage: (u.Health && typeof u.Health.damage === 'number') ? u.Health.damage : undefined
       };
@@ -739,10 +776,22 @@ def get_city_js(x: int, y: int) -> str:
     }}).filter(Boolean);
   }} catch (e) {{ return []; }} }})();
   const bq = city.BuildQueue;
+  // City/district defense health (official: plot-tooltip/helpers.js L197-217
+  // getDistrictHealthInfo -> Players.Districts.get(owner).getDistrictHealth).
+  const defense = (() => {{ try {{
+    const pd = Players.Districts.get(ownerId);
+    if (!pd || !pd.getDistrictHealth) return null;
+    const loc = {{x, y}};
+    return {{owner: ownerId,
+      currentHealth: pd.getDistrictHealth(loc),
+      maxHealth: pd.getDistrictMaxHealth ? pd.getDistrictMaxHealth(loc) : null,
+      isUnderSiege: pd.getDistrictIsBesieged ? !!pd.getDistrictIsBesieged(loc) : null}};
+  }} catch (e) {{ return null; }} }})();
   return JSON.stringify({{
     name: L(city.name), owner: ownerId, location: {{x, y}},
     isCapital: city.isCapital, isTown: city.isTown, isOriginalCapital: city.isOriginalCapital,
     isBeingRazed: city.isBeingRazed, isDistantLands: city.isDistantLands,
+    defense: defense,
     population: city.population, urbanPopulation: city.urbanPopulation, ruralPopulation: city.ruralPopulation,
     growth: (() => {{ try {{ return {{turnsUntilGrowth: city.Growth.turnsUntilGrowth,
       currentFood: city.Growth.currentFood, growthRate: city.Growth.growthRate}}; }} catch (e) {{ return null; }} }})(),
@@ -819,28 +868,155 @@ GET_DIPLOMACY_JS = (
 )
 
 
-def get_tech_civics_js(player_id: int) -> str:
-    """Payload with tech + civic tree state for one player."""
+def get_tech_civics_js(player_id: int, layers_depth: int = 3) -> str:
+    """Payload with tech + civic tree state for one player.
+
+    Includes layered node detail (official: tree-grid.js generateData L103-352,
+    tree-support.js isAvailable/canBegin L733-764, utilities-textprovider.js
+    getUnlockTargetName L4-43). Layer 1 = engine-authoritative researchable
+    nodes (getAllAvailableNodeTypes + IN_PROGRESS); layers 2+ are computed from
+    the prerequisite graph (getTreeStructure connectedNodeTypes are SUCCESSORS,
+    so a node's prereqs are all nodes that list it as connected). Node detail:
+    name/description/cost/turns/state/mastery depths/progress/unlocks with
+    resolved names (by TargetKind table, official getUnlockTargetName kinds).
+    """
     pid = str(int(player_id))
+    depth = str(int(layers_depth))
     return (
         "(() => {\n  if (!UI.isInGame()) return JSON.stringify({error: 'not in a game'});\n"
         + _COMMON_FNS + f"""
-  const id = {pid};
+  const id = {pid} === -1 ? GameContext.localPlayerID : {pid};
+  const MAXLAYER = {depth};
   if (!Players.isAlive(id)) return JSON.stringify({{error: 'no such alive player: ' + id}});
   const p = Players.get(id);
-  const tree = (T) => {{
+  const typeName = (nt) => {{ try {{ const ni = GameInfo.ProgressionTreeNodes.lookup(nt); return ni ? ni.ProgressionTreeNodeType : String(nt); }} catch (e) {{ return String(nt); }} }};
+  const stateName = (s) => {{
+    try {{
+      const ST = ProgressionTreeNodeState;
+      if (s === ST.NODE_STATE_INVALID) return 'INVALID';
+      if (s === ST.NODE_STATE_CLOSED) return 'CLOSED';
+      if (s === ST.NODE_STATE_OPEN) return 'OPEN';
+      if (s === ST.NODE_STATE_IN_PROGRESS) return 'IN_PROGRESS';
+      if (s === ST.NODE_STATE_UNLOCKED) return 'UNLOCKED';
+      if (s === ST.NODE_STATE_FULLY_UNLOCKED) return 'FULLY_UNLOCKED';
+    }} catch (e) {{ /* enum unavailable */ }}
+    return String(s);
+  }};
+  const unlockName = (targetType, targetKind) => {{
+    try {{
+      if (targetKind === 'KIND_CONSTRUCTIBLE') {{ const i = GameInfo.Constructibles.find(o => o.ConstructibleType === targetType); return i ? L(i.Name) : targetType; }}
+      if (targetKind === 'KIND_UNIT') {{ const i = GameInfo.Units.find(o => o.UnitType === targetType); return i ? L(i.Name) : targetType; }}
+      if (targetKind === 'KIND_TRADITION') {{ const i = GameInfo.Traditions.find(o => o.TraditionType === targetType); return i ? L(i.Name) : targetType; }}
+      if (targetKind === 'KIND_DIPLOMATIC_ACTION') {{ const i = GameInfo.DiplomacyActions.find(o => o.DiplomacyActionType === targetType); return i ? L(i.Name) : targetType; }}
+      if (targetKind === 'KIND_PROJECT') {{ const i = GameInfo.Projects.find(o => o.ProjectType === targetType); return i ? L(i.Name) : targetType; }}
+    }} catch (e) {{ /* fall through */ }}
+    return targetType;
+  }};
+  const tree = (T, kind) => {{
     if (!T) return null;
     const cur = (() => {{ try {{ return T.getResearching(); }} catch (e) {{ return null; }} }})();
-    return {{
+    const base = {{
       researching: cur && cur.type !== undefined ? {{
         node: lookupName(cur.type), progress: cur.progress,
         turnsLeft: (() => {{ try {{ return T.getTurnsLeft(); }} catch (e) {{ return null; }} }})()
       }} : null,
-      researched: (() => {{ try {{ return T.getResearched().map(n => lookupName(n.type)); }} catch (e) {{ return []; }} }})()
+      // completed = truly finished nodes only (engine tree states); availableNow
+      // = researchable right now (getAllAvailableNodeTypes). The legacy
+      // union list is kept under an explicit name because the old "researched"
+      // field (getResearched = completed + available) misled the model.
+      completed: [],
+      availableNow: (() => {{ try {{ return (T.getAllAvailableNodeTypes() || []).map(nt => lookupName(nt)); }} catch (e) {{ return []; }} }})(),
+      researchedOrAvailable: (() => {{ try {{ return T.getResearched().map(n => lookupName(n.type)); }} catch (e) {{ return []; }} }})()
     }};
+    let layersOut = null;
+    try {{
+      const treeType = kind === 'techs' ? T.getTreeType() : T.getActiveTree();
+      if (!treeType) return Object.assign(base, {{treeType: null, layers: null}});
+      const structure = Game.ProgressionTrees.getTreeStructure(treeType) || [];
+      const prereqs = {{}}, succs = {{}}, byType = {{}};
+      for (const sn of structure) {{
+        byType[sn.nodeType] = sn;
+        for (const c of (sn.connectedNodeTypes || [])) {{
+          (prereqs[c] = prereqs[c] || []).push(sn.nodeType);
+          (succs[sn.nodeType] = succs[sn.nodeType] || []).push(c);
+        }}
+      }}
+      const nodes = structure.filter(sn => {{
+        try {{ return !Game.ProgressionTrees.canEverUnlock(id, sn.nodeType).isLocked; }} catch (e) {{ return true; }}
+      }});
+      const stateOf = {{}}, dataOf = {{}};
+      for (const sn of nodes) {{
+        try {{ stateOf[sn.nodeType] = Game.ProgressionTrees.getNodeState(id, sn.nodeType); }} catch (e) {{ /* skip */ }}
+        try {{ dataOf[sn.nodeType] = Game.ProgressionTrees.getNode(id, sn.nodeType); }} catch (e) {{ /* skip */ }}
+      }}
+      let ST = null;
+      try {{ ST = ProgressionTreeNodeState; }} catch (e) {{ ST = null; }}
+      const isDone = (nt) => ST && (stateOf[nt] === ST.NODE_STATE_UNLOCKED || stateOf[nt] === ST.NODE_STATE_FULLY_UNLOCKED);
+      const completed = new Set(nodes.filter(sn => isDone(sn.nodeType)).map(sn => sn.nodeType));
+      base.completed = [...completed].map(nt => typeName(nt));
+      let engineAvail = [];
+      try {{ engineAvail = T.getAllAvailableNodeTypes() || []; }} catch (e) {{ engineAvail = []; }}
+      const layer1 = new Set(engineAvail);
+      if (cur && cur.type !== undefined) layer1.add(cur.type);
+      // graph-open = not completed, all prereqs completed (cross-check vs engine)
+      const graphOpen = new Set(nodes.filter(sn => {{
+        if (completed.has(sn.nodeType)) return false;
+        return (prereqs[sn.nodeType] || []).every(pt => completed.has(pt));
+      }}).map(sn => sn.nodeType));
+      const layerSets = [layer1];
+      const seen = new Set([...completed, ...layer1]);
+      for (let li = 2; li <= MAXLAYER; li++) {{
+        const next = new Set([...graphOpen].filter(nt => !seen.has(nt) && (prereqs[nt] || []).every(pt => seen.has(pt))));
+        layerSets.push(next);
+        for (const nt of next) seen.add(nt);
+      }}
+      const detail = (nt, layer) => {{
+        const ni = GameInfo.ProgressionTreeNodes.lookup(nt);
+        const nd = dataOf[nt] || {{}};
+        const sn = byType[nt] || {{}};
+        const cost = (() => {{ try {{ const c = T.getNodeCost(nt); return c !== undefined ? c : (ni ? ni.Cost : null); }} catch (e) {{ return ni ? ni.Cost : null; }} }})();
+        const turns = (() => {{ try {{ const t = T.getTurnsForNode(nt); return t !== undefined ? t : null; }} catch (e) {{ return null; }} }})();
+        const unlocks = [];
+        for (const i of (nd.unlockIndices || [])) {{
+          try {{
+            const u = GameInfo.ProgressionTreeNodeUnlocks[i];
+            if (u && !u.Hidden) {{
+              if (u.TargetKind === 'KIND_UNIT' && p.Units && p.Units.isBuildPermanentlyDisabled && p.Units.isBuildPermanentlyDisabled(u.TargetType)) continue;
+              unlocks.push({{name: unlockName(u.TargetType, u.TargetKind), kind: u.TargetKind,
+                type: u.TargetType, depth: u.UnlockDepth}});
+            }}
+          }} catch (e) {{ /* skip unlock */ }}
+        }}
+        return {{layer: layer, type: typeName(nt), name: ni ? L(ni.Name) : String(nt),
+          description: ni && ni.Description ? L(ni.Description) : null,
+          cost: cost, turns: turns, state: stateName(stateOf[nt]),
+          progress: nd.progress || 0, depthUnlocked: nd.depthUnlocked || 0,
+          maxDepth: nd.maxDepth || 1,
+          column: sn.treeDepth !== undefined ? sn.treeDepth : null,
+          prereqs: (prereqs[nt] || []).map(pt => typeName(pt)),
+          leadsTo: (succs[nt] || []).map(st2 => typeName(st2)),
+          unlocks: unlocks}};
+      }};
+      const layers = [];
+      for (let li = 1; li <= layerSets.length; li++)
+        layers.push({{layer: li, count: layerSets[li-1].size, nodes: [...layerSets[li-1]].map(nt => detail(nt, li))}});
+      const mismatch = [...layer1].filter(nt => !graphOpen.has(nt) && !(completed.has(nt) && (dataOf[nt] || {{}}).depthUnlocked < (dataOf[nt] || {{}}).maxDepth));
+      layersOut = {{treeType: treeType, layers: layers,
+        note: 'layer 1 = researchable NOW (engine getAllAvailableNodeTypes, matches set_research); layers 2+ = projected unlocks once earlier layers complete (prerequisite graph)' +
+          (mismatch.length ? ' — engine-only entries (extra gating): ' + mismatch.map(typeName).join(', ') : '')}};
+    }} catch (e) {{
+      layersOut = {{error: 'layer computation failed: ' + e}};
+      // Fallback when the tree/layer query fails: engine completion check.
+      try {{
+        base.completed = (T.getResearched() || []).map(n => lookupName(n.type)).filter(nm => {{
+          try {{ return typeof T.isNodeUnlocked === 'function' ? !!T.isNodeUnlocked(nm) : false; }} catch (e2) {{ return false; }}
+        }});
+      }} catch (e2) {{}}
+    }}
+    return Object.assign(base, {{layers: layersOut}});
   }};
   return JSON.stringify({{id, civ: L(p.civilizationFullName),
-    techs: tree(p.Techs), civics: tree(p.Culture)}},
+    techs: tree(p.Techs, 'techs'), civics: tree(p.Culture, 'civics')}},
     (k, v) => typeof v === 'bigint' ? v.toString() : v, 1);
 }})()"""
     )
@@ -857,7 +1033,7 @@ def get_units_at_js(x: int, y: int) -> str:
     const p = Players.get(id);
     return (p.Units ? p.Units.getUnits() : []).filter(u => u.location.x === x && u.location.y === y)
       .map(u => ({{
-        owner: id, name: L(u.name), type: u.typeName,
+        id: u.id.id, owner: id, name: L(u.name), type: u.typeName,
         isCombat: u.isCombat, isCommander: u.isCommanderUnit, isEmbarked: u.isEmbarked,
         isFortified: u.isFortified, isAutomated: u.isAutomated,
         damage: (() => {{ try {{ return u.Health ? u.Health.damage : null; }} catch (e) {{ return null; }} }})(),
@@ -900,6 +1076,69 @@ def get_yields_js(player_id: int) -> str:
     )
 
 
+def get_civ_overview_js() -> str:
+    """One-screen comparison of every alive major player.
+
+    Uses the same per-player reads as get_yields (Stats.getNetYield) plus city
+    count/population and combat-unit counting via FormationClass. Capital
+    coordinates are only disclosed for the local player or revealed tiles.
+    """
+    return (
+        "(() => {\n  if (!UI.isInGame()) return JSON.stringify({error: 'not in a game'});\n"
+        + _COMMON_FNS + """
+  const pid = GameContext.localPlayerID;
+  const yh = (t) => { try { const y = [...GameInfo.Yields].find(x => x.YieldType === t); return y ? y.$hash : null; } catch(e) { return null; } };
+  const sci = yh('YIELD_SCIENCE'), cul = yh('YIELD_CULTURE'), prod = yh('YIELD_PRODUCTION');
+  const gold = yh('YIELD_GOLD'), infl = yh('YIELD_INFLUENCE'), happy = yh('YIELD_HAPPINESS');
+  const rows = [];
+  for (const id of Players.getAliveMajorIds()) {
+    const p = Players.get(id);
+    if (!p) continue;
+    const cities = (p.Cities ? p.Cities.getCities() : []) || [];
+    let military = 0, civilians = 0, commanders = 0, pop = 0;
+    cities.forEach(function(c) { pop += (c.population || 0); });
+    (p.Units ? p.Units.getUnits() : []).forEach(function(u) {
+      if (u.isDead === true) return;
+      let d = null; try { d = GameInfo.Units.lookup(u.type); } catch(e) {}
+      const fc = d ? d.FormationClass : null;
+      if (u.isCommanderUnit || fc === 'FORMATION_CLASS_COMMAND') commanders++;
+      else if (fc === 'FORMATION_CLASS_CIVILIAN') civilians++;
+      else military++;
+    });
+    const net = (h) => {
+      if (h == null) return null;
+      try { return Math.round(p.Stats.getNetYield(h) * 10) / 10; } catch(e) { return null; }
+    };
+    let cap = null;
+    try {
+      const c = cities.find(function(x) { return x.isCapital; }) || cities[0];
+      if (c) {
+        let rs = 2, need = 2;
+        try { rs = GameplayMap.getRevealedState(pid, c.location.x, c.location.y); } catch(e) {}
+        try { need = RevealedStates.REVEALED; } catch(e) {}
+        if (id === pid || rs >= need) cap = {x: c.location.x, y: c.location.y};
+      }
+    } catch(e) {}
+    let atWar = null;
+    try { atWar = (id === pid) ? false : p.Diplomacy.isAtWarWith(pid); } catch(e) {}
+    let met = null;
+    try { met = (id === pid) ? true : !!p.Diplomacy.hasMet(pid); } catch(e) {}
+    rows.push({id: id, civ: L(p.civilizationFullName), isLocal: id === pid,
+      cities: cities.length, population: pop,
+      militaryUnits: military, civilianUnits: civilians, commanders: commanders,
+      sciencePerTurn: net(sci), culturePerTurn: net(cul), productionPerTurn: net(prod),
+      goldPerTurn: net(gold), influencePerTurn: net(infl), happinessPerTurn: net(happy),
+      goldBalance: p.Treasury ? Math.round(p.Treasury.goldBalance) : null,
+      knownCapital: cap, atWarWithLocal: atWar, met: met});
+  }
+  rows.sort(function(a, b) { return (b.sciencePerTurn || 0) - (a.sciencePerTurn || 0); });
+  return JSON.stringify({turn: Game.turn, players: rows,
+    hint: 'science/culture/production are per-turn net values; militaryUnits counts combat formations only (civilians and commanders are separate). knownCapital is null until that city has been revealed.'},
+    (k, v) => typeof v === 'bigint' ? v.toString() : v, 1);
+})()"""
+    )
+
+
 def get_city_production_js(player_id: int) -> str:
     """Payload with every city's production queue for one player / all majors."""
     pid = str(int(player_id))
@@ -929,6 +1168,178 @@ def get_city_production_js(player_id: int) -> str:
     (k, v) => typeof v === 'bigint' ? v.toString() : v, 1);
 }})()"""
     )
+
+
+# Official enumeration of EVERYTHING a city can produce:
+# production-chooser-helpers.js GetProductionItems L497-616 (canStartQuery for
+# Constructibles), getUnits L650-709 (canStartQuery for Units), getProjectItems
+# L396-437 (GameInfo.Projects.forEach + per-item canStart), category split via
+# getConstructibleClassPanelCategory L640-649 (WONDER -> wonders, rest -> buildings),
+# reason chain from GetConstructibleItemData L299-309 + getUnits L694-705.
+_LIST_CITY_PRODUCTION_OPTIONS_JS = """(() => {
+  if (!UI.isInGame()) return JSON.stringify({error: 'not in a game'});
+  const pid = GameContext.localPlayerID, p = Players.get(pid);
+  const L = (s) => (typeof Locale !== 'undefined' && s) ? Locale.compose(s) : s;
+  const cx = __CX__, cy = __CY__, isPurchase = __PURCHASE__, availOnly = __AVAIL__;
+  const city = (p.Cities ? p.Cities.getCities() : []).find(c => c.location.x === cx && c.location.y === cy);
+  if (!city) return JSON.stringify({error: 'no city at (' + cx + ',' + cy + ')'});
+  const goldBalance = (p.Treasury && p.Treasury.goldBalance !== undefined) ? p.Treasury.goldBalance : null;
+  const goldHash = (() => { try { const y = [...GameInfo.Yields].find(y => y.YieldType === 'YIELD_GOLD'); return y ? y.$hash : null; } catch (e) { return null; } })();
+  const bqTurns = (type) => { try { const t = city.BuildQueue.getTurnsLeft(type); return t === undefined ? null : t; } catch (e) { return null; } };
+  // NeededProgressionTreeNode arrives as an INDEX in some engine builds and as
+  // a TYPE HASH in others (game-6: raw 1189571077 displayed). Resolve by
+  // index, then by $hash/Index, then via the Types table.
+  const nodeName = (v) => {
+    if (v == null || v === -1) return null;
+    const grab = (n) => (n && n.Name) ? L(n.Name) : null;
+    try { const n = GameInfo.ProgressionTreeNodes.lookup(v); const r = grab(n); if (r) return r; } catch (e) {}
+    try {
+      const n = [...GameInfo.ProgressionTreeNodes].find(x => x.$hash === v || x.Index === v || x.$index === v);
+      const r = grab(n); if (r) return r;
+    } catch (e) {}
+    try {
+      const t = GameInfo.Types.lookup(v);
+      if (t && t.Type) {
+        const n = [...GameInfo.ProgressionTreeNodes].find(x => x.ProgressionTreeNodeType === t.Type);
+        const r = grab(n); if (r) return r;
+        return t.Type.replace(/^NODE_/, '').replace(/_/g, ' ');
+      }
+    } catch (e) {}
+    return null;
+  };
+  const items = {buildings: [], wonders: [], units: [], projects: []};
+
+  const reasonOf = (r, plotsLen) => {
+    if (!r) return null;
+    if (r.AlreadyExists) return 'already exists';
+    if (r.NeededUnlock != null && r.NeededUnlock != -1) {
+      const n = nodeName(r.NeededUnlock);
+      return 'requires ' + (n || ('unlock ' + r.NeededUnlock));
+    }
+    if (r.InsufficientFunds) return 'insufficient funds (gold)';
+    if (plotsLen === 0) return 'no suitable locations for placement';
+    if (r.InQueue) return 'already in queue';
+    if (r.FailureReasons && r.FailureReasons.length) return r.FailureReasons.map(String).join('; ');
+    if (r.Requirements && r.Requirements.NeededPopulation) return 'requires population ' + r.Requirements.NeededPopulation;
+    if (r.Requirements && r.Requirements.NeededProgressionTreeNode != null && r.Requirements.NeededProgressionTreeNode != -1) {
+      const n = nodeName(r.Requirements.NeededProgressionTreeNode);
+      return 'requires ' + (n || 'progression node');
+    }
+    if (r.Locked) return 'locked';
+    return null;
+  };
+
+  // --- Constructibles: buildings + wonders + improvements ---
+  let conResults = null;
+  let conQueryUsed = true;
+  try {
+    conResults = isPurchase
+      ? Game.CityCommands.canStartQuery(city.id, CityCommandTypes.PURCHASE, CityQueryType.Constructible)
+      : Game.CityOperations.canStartQuery(city.id, CityOperationTypes.BUILD, CityQueryType.Constructible);
+  } catch (e) { conResults = null; conQueryUsed = false; }
+  if (!conResults) {
+    conResults = [];
+    GameInfo.Constructibles.forEach(def => {
+      try {
+        const r = isPurchase
+          ? Game.CityCommands.canStart(city.id, CityCommandTypes.PURCHASE, {ConstructibleType: def.$index}, false)
+          : Game.CityOperations.canStart(city.id, CityOperationTypes.BUILD, {ConstructibleType: def.$index}, false);
+        if (r) conResults.push({index: def.$index, result: r});
+      } catch (e) { /* skip */ }
+    });
+  }
+  for (const {index, result} of conResults) {
+    const def = GameInfo.Constructibles.lookup(index);
+    if (!def) continue;
+    const category = def.ConstructibleClass === 'WONDER' ? 'wonders' : 'buildings';
+    const available = !!result.Success;
+    if (availOnly && !available && !result.InsufficientFunds) continue;
+    const plots = [].concat(result.Plots || [], result.ExpandUrbanPlots || []);
+    const cost = (result.Cost != null) ? result.Cost
+      : (() => { try { return city.Gold.getBuildingPurchaseCost(goldHash, def.ConstructibleType); } catch (e) { return null; } })();
+    items[category].push({
+      type: def.ConstructibleType, name: L(def.Name), class: def.ConstructibleClass,
+      cost: cost, turns: bqTurns(def.ConstructibleType),
+      available: available, reason: available ? null : reasonOf(result, plots.length),
+      needsPlacement: plots.length > 0 && !result.InQueue,
+      inQueue: !!result.InQueue, alreadyExists: !!result.AlreadyExists,
+      insufficientFunds: !!result.InsufficientFunds,
+      repair: !!result.RepairDamaged, moveToNewLocation: !!result.MoveToNewLocation
+    });
+  }
+
+  // --- Units ---
+  let unitResults = null;
+  try {
+    unitResults = isPurchase
+      ? Game.CityCommands.canStartQuery(city.id, CityCommandTypes.PURCHASE, CityQueryType.Unit)
+      : Game.CityOperations.canStartQuery(city.id, CityOperationTypes.BUILD, CityQueryType.Unit);
+  } catch (e) { unitResults = null; }
+  if (!unitResults) {
+    unitResults = [];
+    GameInfo.Units.forEach(def => {
+      try {
+        const r = isPurchase
+          ? Game.CityCommands.canStart(city.id, CityCommandTypes.PURCHASE, {UnitType: def.$index}, false)
+          : Game.CityOperations.canStart(city.id, CityOperationTypes.BUILD, {UnitType: def.$index}, false);
+        if (r) unitResults.push({index: def.$index, result: r});
+      } catch (e) { /* skip */ }
+    });
+  }
+  for (const {index, result} of unitResults) {
+    if (result.Requirements && (result.Requirements.FullFailure || result.Requirements.Obsolete)) continue;
+    if (availOnly && !result.Success && !(result.InsufficientFunds && result.FailureReasons && result.FailureReasons.length == 1)) continue;
+    const def = GameInfo.Units.lookup(index);
+    if (!def) continue;
+    const cost = (() => { try { return city.Gold.getUnitPurchaseCost(goldHash, def.UnitType); } catch (e) { return null; } })();
+    items.units.push({
+      type: def.UnitType, name: L(def.Name),
+      cost: cost, turns: isPurchase ? null : bqTurns(def.UnitType),
+      available: !!result.Success, reason: result.Success ? null : reasonOf(result, 1),
+      inQueue: !!result.InQueue, insufficientFunds: !!result.InsufficientFunds
+    });
+  }
+
+  // --- Projects ---
+  GameInfo.Projects.forEach(project => {
+    if ((project.CityOnly && city.isTown) || (!project.CanPurchase && isPurchase)) return;
+    let result = null;
+    try { result = Game.CityOperations.canStart(city.id, CityOperationTypes.BUILD, {ProjectType: project.$index}, false); } catch (e) { return; }
+    if (!result || !result.Requirements || result.Requirements.FullFailure === true) return;
+    if (!result.Requirements.MeetsRequirements) return;
+    items.projects.push({
+      type: project.ProjectType, name: L(project.Name),
+      cost: (() => { try { return city.Production.getProjectProductionCost(project.ProjectType); } catch (e) { return null; } })(),
+      turns: bqTurns(project.ProjectType),
+      available: !!result.Success, reason: result.Success ? null : reasonOf(result, 1),
+      upgradeToCity: !!project.UpgradeToCity, townOnly: !!project.TownOnly
+    });
+  });
+
+  const counts = {buildings: items.buildings.length, wonders: items.wonders.length,
+    units: items.units.length, projects: items.projects.length};
+  counts.total = counts.buildings + counts.wonders + counts.units + counts.projects;
+  const available = {buildings: items.buildings.filter(i => i.available).length,
+    wonders: items.wonders.filter(i => i.available).length,
+    units: items.units.filter(i => i.available).length,
+    projects: items.projects.filter(i => i.available).length};
+  available.total = available.buildings + available.wonders + available.units + available.projects;
+  return JSON.stringify({city: L(city.name), x: cx, y: cy, isTown: city.isTown,
+    purchase: isPurchase, goldBalance: goldBalance, canStartQueryUsed: conQueryUsed,
+    counts: counts, available: available, items: items,
+    hint: 'items with available:true can be passed to set_city_production as item (purchase-mode items need purchase=true); reason explains why an item is unavailable'},
+    (k, v) => typeof v === 'bigint' ? v.toString() : v, 1);
+})()"""
+
+
+def list_city_production_options_js(city_x: int, city_y: int, purchase: bool = False,
+                                    available_only: bool = False) -> str:
+    """Payload listing everything a city can produce (buildings/wonders/units/projects)."""
+    return (_LIST_CITY_PRODUCTION_OPTIONS_JS
+        .replace("__CX__", str(int(city_x)))
+        .replace("__CY__", str(int(city_y)))
+        .replace("__PURCHASE__", "true" if purchase else "false")
+        .replace("__AVAIL__", "true" if available_only else "false"))
 
 
 GET_WONDERS_JS = (
@@ -1038,16 +1449,26 @@ def get_notifications_js(player_id: int) -> str:
     return (
         "(() => {\n  if (!UI.isInGame()) return JSON.stringify({error: 'not in a game'});\n"
         + _COMMON_FNS + f"""
-  const id = {pid};
+  const id = {pid} === -1 ? GameContext.localPlayerID : {pid};
   const N = Game.Notifications;
   const ids = (() => {{ try {{ return N.getIdsForPlayer(id) || []; }} catch (e) {{ return []; }} }})();
-  const notifications = ids.map(nid => ({{
-    type: (() => {{ try {{ return N.getTypeName(nid); }} catch (e) {{ return null; }} }})(),
-    message: (() => {{ try {{ return L(N.getMessage(nid)); }} catch (e) {{ return null; }} }})(),
-    summary: (() => {{ try {{ return L(N.getSummary(nid)); }} catch (e) {{ return null; }} }})(),
-    severity: (() => {{ try {{ return N.getSeverity(nid); }} catch (e) {{ return null; }} }})(),
-    blocksTurn: (() => {{ try {{ return N.getBlocksTurnAdvancement(nid); }} catch (e) {{ return null; }} }})()
-  }}));
+  const notifications = ids.map(nid => {{
+    // Official: Notifications.ltp — first find(nid) to get the notification object,
+    // then getTypeName(pNotification.Type). Passing nid directly to getTypeName
+    // causes typeName mapping to be off (e.g. ASSIGN_NEW_RESOURCES read as TRADITIONS_AVAILABLE).
+    const n = (() => {{ try {{ return N.find(nid); }} catch (e) {{ return null; }} }})();
+    const type = (() => {{
+      try {{ if (n) return N.getTypeName(n.Type); }} catch (e) {{}}
+      try {{ return N.getTypeName(nid); }} catch (e) {{ return null; }}
+    }})();
+    return {{
+      type: type,
+      message: (() => {{ try {{ return L(N.getMessage(nid)); }} catch (e) {{ return null; }} }})(),
+      summary: (() => {{ try {{ return L(N.getSummary(nid)); }} catch (e) {{ return null; }} }})(),
+      severity: (() => {{ try {{ return N.getSeverity(nid); }} catch (e) {{ return null; }} }})(),
+      blocksTurn: (() => {{ try {{ return N.getBlocksTurnAdvancement(nid); }} catch (e) {{ return null; }} }})()
+    }};
+  }});
   return JSON.stringify({{player: id, count: notifications.length,
     hasEndTurnBlocking: (() => {{ try {{ return N.hasEndTurnBlocking(id); }} catch (e) {{ return null; }} }})(),
     notifications}},

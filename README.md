@@ -1,5 +1,9 @@
 # Civ7 FireTuner Terminal
 
+English | [简体中文](README.zh-CN.md)
+
+> **Fork note:** This fork adds a complete single-player action, advisor and guardrail MCP toolset on top of upstream [ghost-ng/FiretunerTerminal](https://github.com/ghost-ng/FiretunerTerminal). The MCP server now exposes **91 tools** (39 upstream + 52 new gameplay tools). See [CHANGELOG.md](CHANGELOG.md) for the full list of additions and fixes.
+
 A proper terminal for Civilization 7's debug port, because the built-in one just wasn't cutting it.
 
 ## Why I Built This
@@ -52,8 +56,8 @@ What you get that FireTuner doesn't give you:
 ### Windows
 
 ```powershell
-git clone https://github.com/ghost-ng/FiretunerTerminal.git
-cd FiretunerTerminal
+git clone https://github.com/https-error-500/civlization7-mcp.git
+cd civlization7-mcp
 
 python -m venv venv
 .\venv\Scripts\Activate.ps1
@@ -65,8 +69,8 @@ pip install --no-deps -e .
 ### Linux/Mac
 
 ```bash
-git clone https://github.com/ghost-ng/FiretunerTerminal.git
-cd FiretunerTerminal
+git clone https://github.com/https-error-500/civlization7-mcp.git
+cd civlization7-mcp
 
 python3 -m venv venv
 source venv/bin/activate
@@ -222,13 +226,13 @@ Drop a `.mcp.json` in any project root where you want agents to have access to C
 - **[`examples/mcp-venv.json`](examples/mcp-venv.json)** - Use this if you installed dependencies in a virtual environment. Points directly to the venv's Python so packages are found without activating.
 - **[`examples/mcp-global.json`](examples/mcp-global.json)** - Use this if you installed dependencies globally (system Python). Uses plain `python` as the command.
 
-Copy whichever fits your setup to `.mcp.json` in your project root, then update the paths to match where you cloned FiretunerTerminal. On Linux/Mac, change `venv/Scripts/python.exe` to `venv/bin/python`.
+Copy whichever fits your setup to `.mcp.json` in your project root, then update the paths to match where you cloned civlization7-mcp. On Linux/Mac, change `venv/Scripts/python.exe` to `venv/bin/python`.
 
 You can also add it globally via CLI so it's available in all projects:
 
 ```bash
 # With venv
-claude mcp add --transport stdio --scope user civ7 -- /path/to/FiretunerTerminal/venv/Scripts/python.exe -m civ7_terminal.mcp_server
+claude mcp add --transport stdio --scope user civ7 -- /path/to/civlization7-mcp/venv/Scripts/python.exe -m civ7_terminal.mcp_server
 
 # Without venv (if mcp + civ7_terminal are globally installed)
 claude mcp add --transport stdio --scope user civ7 -- python -m civ7_terminal.mcp_server
@@ -240,12 +244,12 @@ Use the same Python environment as above:
 
 ```powershell
 # With venv on Windows
-codex mcp add civ7 -- "C:\path\to\FiretunerTerminal\venv\Scripts\python.exe" -m civ7_terminal.mcp_server
+codex mcp add civ7 -- "C:\path\to\civlization7-mcp\venv\Scripts\python.exe" -m civ7_terminal.mcp_server
 ```
 
 ```bash
 # With venv on Linux/macOS
-codex mcp add civ7 -- /path/to/FiretunerTerminal/venv/bin/python -m civ7_terminal.mcp_server
+codex mcp add civ7 -- /path/to/civlization7-mcp/venv/bin/python -m civ7_terminal.mcp_server
 
 # Without venv (if mcp + civ7_terminal are globally installed)
 codex mcp add civ7 -- python -m civ7_terminal.mcp_server
@@ -261,10 +265,10 @@ Add to your `claude_desktop_config.json` (same idea - use the venv Python path i
 {
   "mcpServers": {
     "civ7": {
-      "command": "/path/to/FiretunerTerminal/venv/Scripts/python.exe",
+      "command": "/path/to/civlization7-mcp/venv/Scripts/python.exe",
       "args": ["-m", "civ7_terminal.mcp_server"],
       "env": {
-        "PYTHONPATH": "/path/to/FiretunerTerminal"
+        "PYTHONPATH": "/path/to/civlization7-mcp"
       }
     }
   }
@@ -287,10 +291,10 @@ Add to your `claude_desktop_config.json` (same idea - use the venv Python path i
 - **`get_map_resources(include_locations?)`** - Whole-map resource scan: counts per resource type with localized names and class, optionally with every tile location.
 - **`get_player_resources(player_id?)`** - A player's resources (or all majors'): type, name, class, source plot, assignment info, imports.
 - **`get_continent_size()`** - Continent size metrics: tiles, % of land/map, bounding boxes, plus map land/water totals.
-- **`get_tile(x, y)`** / **`get_units_at(x, y)`** / **`get_city(x, y)`** - Plot-level deep inspection: everything about one hex, full detail for its units (moves, damage, promotions, army), and full city detail (populations, growth, happiness, net yields, production, buildings).
+- **`get_tile(x, y)`** / **`get_units_at(x, y)`** / **`get_city(x, y)`** - Plot-level deep inspection: everything about one hex, full detail for its units (moves, damage, promotions, army), and full city detail (populations, growth, happiness, net yields, production, buildings, plus city/district defense HP and siege state).
 - **`get_victory_progress()`** / **`get_milestones(player_id?)`** - Victory progress per team and age-progression milestones + legacy-path scores per player — the natural assertion targets for automated runs.
 - **`get_diplomacy()`** - Full major-to-major matrix: met, relationship levels, active wars with names.
-- **`get_tech_civics(player_id)`** - Both research trees: current node, turns left, completed nodes.
+- **`get_tech_civics(player_id)`** - Both research trees: current node/turns left, `completed` vs `availableNow` vs `researchedOrAvailable`, plus layered researchable nodes with descriptions, costs, turns, mastery depths and resolved unlock contents.
 - **`get_yields(player_id?)`** - Net per-turn yields per type plus gold balance.
 - **`get_city_production(player_id?)`** - Every city's current production and queue, resolved to type names.
 - **`get_wonders()`** / **`get_religion()`** / **`get_trade_routes(player_id?)`** - Built + natural wonders, religion state (pantheons, beliefs, holy cities), and active trade routes with endpoints and payloads.
@@ -307,6 +311,49 @@ Add to your `claude_desktop_config.json` (same idea - use the venv Python path i
 - **`civ7://api-library`** - The full `API_LIBRARY.md` JavaScript API reference, served as an MCP resource
 
 The MCP server auto-reconnects to Civ 7, so agents can start before the game is running. When the game suspends the FireTuner port (it does this during multiplayer/hotseat sessions), commands automatically fall back to the Cohtml CDP debugger on port 9444 — same JS context, same results — and switch back once the tuner returns. `execute_js` prefixes a one-line `[transport]` notice to its next result whenever the protocol switches. Claude Code and Cursor will start the server automatically when you open a project with the `.mcp.json` config.
+
+### Gameplay Action, Advisor & Guardrail Tools (Fork Additions)
+
+The fork adds 52 gameplay tools (total 91) for letting an AI agent play Civ 7 through deterministic engine operations while keeping the strategic decisions with the model. Every action payload mirrors an official UI recipe (file + line references in code comments) and uses a send -> wait -> read-back verification pattern. `help()` lists every tool with parameters.
+
+**Turn loop & scanning**
+- `scan_todos` - one-shot turn audit: blocking notifications, idle units, hints, persistent `gameNotes`, and an auto-attached `unitAdvice` report.
+- `finish_turn` - checks blockers/idle units, refuses to end while high-value attacks are available, waits for the next turn and returns a fresh audit. `force=True` skips the attack check and ends past a `TRADITIONS_AVAILABLE` policy blocker without changing policy.
+- `unit_orders_suggest` - advisory-only tactical report (attack windows, threats, scouting, commander promotions, strategy scorecard, production issues, hostile independent villages within 16 tiles of settlements).
+- `scan_units`, `scan_tiles`, `scan_discoveries`, `combat_preview`, `army_overview`, `get_civ_overview`, `city_growth_options`, `settle_site_options`, `find_village_center`, `plot_distances`, `threat_tiles`, `game_notes`.
+
+**Units & combat**
+- `unit_action` - one verb tool for move / attack / swap / found_city / disperse / fortify / alert / sleep / rest_heal / skip_turn.
+- `upgrade_unit`, `promote_commander`, `pillage`, `resettle_migrant`, `place_great_work`, `list_upgradable`.
+
+**Cities, production & resources**
+- `set_city_production`, `list_city_production`, `manage_queue`, `building_placement_options` (yield deltas / penalties / overbuild / best-placement scoring), `expand_city_tiles`, `assign_specialist`, `assign_resource`.
+
+**Tech, civics, policies, religion, attributes & ages**
+- `set_research`, `choose_story`, `lookup_node`, `check_attributes` (nodes include localized descriptions and modifier effects), `buy_attribute_node`, `change_government`, `change_tradition`, `manage_crisis_policy`, `choose_city_state_bonus`, `choose_pantheon`, `choose_golden_age`, `choose_religion`, `choose_syncretism`, `age_transition`.
+
+**Diplomacy, notifications & other actions**
+- `befriend_independent`, `respond_diplomacy`, `declare_war`, `denounce`, `manage_war_support` (`support`/`oppose` are relative to your side; explicit `support_initiator`/`support_defender`), `manage_peace_deal`, `make_trade_route`, `city_capture_choice`, `manage_notification` (`list`/`view`/`dismiss`/`activate`/`dismiss_all` with optional `type_filter`).
+
+**L1 guardrails** (`civ7_terminal/guardrails.py`)
+- `run_unit_action` runs a precheck that blocks non-combat attacks, own-tile attacks, attacks on friendly independent powers (unless actually at war with them), moves onto enemy units, attacks/advances by badly wounded units (HP < 50), and same-turn target reservations. It warns about unescorted commanders and fails open with a `guardWarning`. Every block can be overridden with `force=True`.
+- A post-action escort check reports unescorted or downed commanders.
+
+**Advisor behavior**
+- `scan_todos.unitAdvice` is computed every turn automatically (model does not have to remember to call `unit_orders_suggest`). `topSuggestions` is priority-sorted, deduplicated and capped at 5.
+- Reports neutral facts: hostile independent villages within 16 tiles of any own settlement (god view; unrevealed ones are flagged with a scout-first reminder), enemy units within 16 tiles summarized only as total + count by unit type, reachable-only scouting targets, filtered civilian targets, siege units by `UNIT_CLASS_SIEGE` tag, empty-queue cities (towns excluded).
+- House rule: `found_city` rejects settling on a tile adjacent to ocean water or a navigable river; `settle_site_options` filters such sites out.
+
+**Verification, fixes & diagnostics**
+- Write operations read back state after a delay and report `verified` / `executed` (attacks also verify defender, attacker and city/district defense HP).
+- `set_research(target=true)` restores the current research if the engine switches it; `assign_resource` uses the official numeric city id / Location-index arguments, fixes resource type/name parsing and verifies the assignment; `change_tradition` explains full-slot swaps and can expose `canSwap`; `promote_commander` checks promotion prerequisites; `rest_heal` failures carry diagnostic fields (`hpPct`, `moves`, `hasMoved`, `activityType`, `enemyAdjacentCount`).
+- `get_tech_civics` splits `completed` / `availableNow` / `researchedOrAvailable`.
+
+**Logging & persistent notes**
+- Every MCP call is logged as JSONL to `logs/mcp_YYYY-MM-DD.jsonl` (`ts`, `tool`, `args`, `elapsedMs`, `ok`, `turn`, `result`, `error`). Disable with `CIV7_MCP_LOG=0`; change directory with `CIV7_MCP_LOG_DIR`.
+- `game_notes` stores cross-turn notes in `game_notes.json` (override path with `CIV7_NOTES_PATH`); notes are echoed in every `scan_todos` response.
+
+See [CHANGELOG.md](CHANGELOG.md) for the detailed fork changelog.
 
 ### Demo
 
