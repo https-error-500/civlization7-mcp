@@ -1,8 +1,9 @@
-# Civ7 FireTuner Terminal
+# Civ7 MCP
 
 English | [简体中文](README.zh-CN.md)
+> This MCP tool is still in internal test,use with caution!
 
-> **Fork note:** This fork adds a complete single-player action, advisor and guardrail MCP toolset on top of upstream [ghost-ng/FiretunerTerminal](https://github.com/ghost-ng/FiretunerTerminal). The MCP server now exposes **91 tools** (39 upstream + 52 new gameplay tools). See [CHANGELOG.md](CHANGELOG.md) for the full list of additions and fixes.
+> **Fork note:** This fork adds a complete single-player action, advisor and guardrail MCP toolset on top of upstream [ghost-ng/FiretunerTerminal](https://github.com/ghost-ng/FiretunerTerminal). The MCP server now exposes **91 tools** (39 upstream + 52 new gameplay tools). See [CHANGELOG.md](CHANGELOG.md) for the full list of additions and fixes.Since this tool is still in internal test,there may be some bugs.Use with caution.
 
 A proper terminal for Civilization 7's debug port, because the built-in one just wasn't cutting it.
 

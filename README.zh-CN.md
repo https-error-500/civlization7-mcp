@@ -1,8 +1,8 @@
-# Civ7 FireTuner Terminal
+# Civ7 MCP
 
 [English](README.md) | 简体中文
 
-> **Fork 说明：** 本 fork 基于上游 [ghost-ng/FiretunerTerminal](https://github.com/ghost-ng/FiretunerTerminal)，在其上增加了一整套单人游戏动作、顾问与护栏 MCP 工具。MCP 服务器从原来的 39 个工具扩展到 **91 个工具**（保留上游 39 个 + 新增 52 个游戏操作工具）。完整改动见 [CHANGELOG.md](CHANGELOG.md)。
+> **Fork 说明：** 本 fork 基于上游 [ghost-ng/FiretunerTerminal](https://github.com/ghost-ng/FiretunerTerminal)，在其上增加了一整套单人游戏动作、顾问与护栏 MCP 工具。MCP 服务器从原来的 39 个工具扩展到 **91 个工具**（保留上游 39 个 + 新增 52 个游戏操作工具）。完整改动见 [CHANGELOG.md](CHANGELOG.md)。本mcp仍处于内测阶段，尽管本人已经让ai玩了一段时间，但仍可能存在各种bug，请谨慎使用！
 
 这是一个为《文明 7》调试端口打造的好用终端，因为游戏自带的 FireTuner 终端实在太简陋了。
 
